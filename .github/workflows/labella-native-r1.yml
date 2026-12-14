@@ -66,17 +66,31 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
-      - name: Install flutter
-        id: flutter
-        # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
-        # subosito only ships an x64 Windows SDK (Flutter's release manifest lists x64 only),
-        # so it installs x64 on both arches. The arm64 runner re-bootstraps Dart to arm64 in
-        # the next step.
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
-        with:
-          channel: "stable"
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+      - name: Install Flutter SDK (Windows native extraction)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestUrl = 'https://storage.googleapis.com/flutter_infra_release/flutter/releases/releases_windows.json'
+          $manifest = Invoke-RestMethod -Uri $manifestUrl
+          $release = @($manifest.releases | Where-Object { $_.version -eq $env:FLUTTER_VERSION -and $_.channel -eq 'stable' -and $_.archive -eq "stable/windows/flutter_windows_$($env:FLUTTER_VERSION)-stable.zip" })
+          if ($release.Count -ne 1 -or $release[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Exact Flutter SDK or checksum unavailable' }
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/flutter/$($release[0].archive)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $release[0].sha256) { throw 'Flutter SDK SHA-256 mismatch' }
+          $root = "C:/hostedtoolcache/windows/flutter/stable-$($env:FLUTTER_VERSION)-x64"
+          $staging = Join-Path $env:RUNNER_TEMP 'flutter-sdk-extract'
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $staging
+          if (!(Test-Path (Join-Path $staging 'flutter/bin/flutter.bat'))) { throw 'Flutter archive incomplete' }
+          if (Test-Path $root) { throw "Unexpected existing Flutter SDK: $root" }
+          New-Item -ItemType Directory -Force -Path (Split-Path $root) | Out-Null
+          Move-Item (Join-Path $staging 'flutter') $root
+          $bin = Join-Path $root 'bin'
+          "FLUTTER_ROOT=$root" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "PUB_CACHE=$root/.pub-cache" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'flutter.bat') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK verification failed' }
 
       # https://github.com/flutter/flutter/issues/155685
       # x64 only: arm64 uses the stock native arm64 Windows engine, and the rustdesk/engine
