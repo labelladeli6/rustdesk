@@ -139,17 +139,19 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isDedicatedMirror =
+        peerId != null && getNativeMirrorTitle(peerId!).isNotEmpty;
     final child = Scaffold(
       backgroundColor: Theme.of(context).colorScheme.background,
       body: DesktopTab(
-        showMinimize: peerId == null || getNativeMirrorTitle(peerId!).isEmpty,
+        showMinimize: !isDedicatedMirror,
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
         tail: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             _RelativeMouseModeHint(tabController: tabController),
-            const AddButton(),
+            if (!isDedicatedMirror) const AddButton(),
           ],
         ),
         selectedBorderColor: MyTheme.accent,
