@@ -127,6 +127,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         );
       });
     }
+    if (peerId != null && getNativeMirrorTitle(peerId!).isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          WindowController.fromWindowId(windowId())
+              .setTitle(getNativeMirrorTitle(peerId!));
+        }
+      });
+    }
   }
 
   @override
@@ -134,6 +142,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final child = Scaffold(
       backgroundColor: Theme.of(context).colorScheme.background,
       body: DesktopTab(
+        showMinimize: peerId == null || getNativeMirrorTitle(peerId!).isEmpty,
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
         tail: Row(
@@ -145,7 +154,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         ),
         selectedBorderColor: MyTheme.accent,
         pageViewBuilder: (pageView) => pageView,
-        labelGetter: DesktopTab.tablabelGetter,
+        labelGetter: (id) {
+          final title = getNativeMirrorTitle(id);
+          return title.isNotEmpty
+              ? RxString(title)
+              : DesktopTab.tablabelGetter(id);
+        },
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
           final connectionType = ConnectionTypeState.find(key);
           if (!connectionType.isValid()) {

@@ -3079,7 +3079,18 @@ String getWindowName({WindowType? overrideType}) {
   return name;
 }
 
+/// A peer alias ending in " Mirror" opts into the native Windows mirror UI.
+String getNativeMirrorTitle(String id) {
+  if (!isWindows) return '';
+  final alias = bind.mainGetPeerOptionSync(id: id, key: 'alias').trim();
+  return alias.toLowerCase().endsWith(' mirror') ? alias : '';
+}
+
 String getWindowNameWithId(String id, {WindowType? overrideType}) {
+  if ((overrideType ?? kWindowType) == WindowType.RemoteDesktop) {
+    final title = getNativeMirrorTitle(id);
+    if (title.isNotEmpty) return title;
+  }
   return "${DesktopTab.tablabelGetter(id).value} - ${getWindowName(overrideType: overrideType)}";
 }
 
