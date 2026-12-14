@@ -277,13 +277,14 @@ impl PrivacyModeImpl {
     }
 
     fn set_primary_display(&mut self) -> ResultType<(String, bool)> {
-        // Only use the preferred portrait mode for a single physical portrait panel
-        // and a single Amyuni virtual display.
+        // Explicit local portrait preference also works when the physical panel is landscape.
+        // Preserve single-primary/single-Amyuni safety guard.
         let prefer_portrait = virtual_display_manager::is_amyuni_idd()
             && self.virtual_displays.len() == 1
             && self.displays.len() == 1
             && self.displays[0].primary
-            && self.displays[0].dm.dmPelsHeight > self.displays[0].dm.dmPelsWidth;
+            && (Config::get_option("labella-mirror-portrait") == "1200x1920"
+                || self.displays[0].dm.dmPelsHeight > self.displays[0].dm.dmPelsWidth);
         let mut portrait_staged = false;
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];

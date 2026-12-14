@@ -75,6 +75,8 @@ class CurrentDisplayState {
 }
 
 class ConnectionType {
+  // 1 connecting, 2 actual video received, 3 connection error.
+  final RxInt mirrorStatus = 1.obs;
   final Rx<String> _secure = kInvalidValueStr.obs;
   final Rx<String> _direct = kInvalidValueStr.obs;
   final Rx<String> _stream_type = kInvalidValueStr.obs;

@@ -13,6 +13,13 @@
 #include <flutter/standard_method_codec.h>
 
 #include <windows.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <cstdint>
+#include <string>
 
 #include <optional>
 #include <memory>
@@ -80,6 +87,201 @@ void ForceChildRefresh(HWND child) {
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_FRAMECHANGED);
 }
 
+
+constexpr UINT_PTR kMirrorSubclassId = 0x4c424d52;
+constexpr UINT kMirrorTrayMessage = WM_APP + 0x621;
+constexpr UINT kMirrorTrayId = 0x4c42;
+
+struct MirrorWindowState {
+  bool dedicated = false;
+  bool tray = false;
+  bool manuallyOpened = false;
+  int owner = 0;
+  HICON smallIcon = nullptr;
+  HICON largeIcon = nullptr;
+};
+
+NOTIFYICONDATAW MirrorTrayData(HWND hwnd) {
+  NOTIFYICONDATAW data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = hwnd;
+  data.uID = kMirrorTrayId;
+  data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  data.uCallbackMessage = kMirrorTrayMessage;
+  data.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
+  lstrcpynW(data.szTip, L"RustDesk: remote session active. Click for permissions and disconnect.",
+            static_cast<int>(sizeof(data.szTip) / sizeof(wchar_t)));
+  return data;
+}
+
+void LeaveMirrorTray(HWND hwnd, MirrorWindowState* state, bool show) {
+  if (!state->tray) return;
+  auto data = MirrorTrayData(hwnd);
+  Shell_NotifyIconW(NIM_DELETE, &data);
+  state->tray = false;
+  if (show) {
+    ShowWindow(hwnd, SW_RESTORE);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+  }
+}
+
+LRESULT CALLBACK MirrorWindowProc(HWND hwnd, UINT message, WPARAM wparam,
+                                 LPARAM lparam, UINT_PTR id, DWORD_PTR ref) {
+  auto* state = reinterpret_cast<MirrorWindowState*>(ref);
+  if (message == WM_SYSCOMMAND && state->dedicated &&
+      (wparam & 0xfff0) == SC_MINIMIZE) return 0;
+  if (message == kMirrorTrayMessage && state->tray &&
+      (lparam == WM_LBUTTONUP || lparam == WM_RBUTTONUP || lparam == WM_LBUTTONDBLCLK)) {
+    state->manuallyOpened = true;
+    LeaveMirrorTray(hwnd, state, true);
+    return 0;
+  }
+  static UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+  if (taskbarCreated && message == taskbarCreated && state->tray) {
+    auto data = MirrorTrayData(hwnd);
+    if (!Shell_NotifyIconW(NIM_ADD, &data)) {
+      state->manuallyOpened = true;
+      LeaveMirrorTray(hwnd, state, true);
+    }
+  }
+  if (message == WM_NCDESTROY) {
+    LeaveMirrorTray(hwnd, state, false);
+    RemoveWindowSubclass(hwnd, MirrorWindowProc, id);
+    if (state->smallIcon) DestroyIcon(state->smallIcon);
+    if (state->largeIcon) DestroyIcon(state->largeIcon);
+    delete state;
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+MirrorWindowState* GetMirrorWindowState(HWND hwnd, bool create) {
+  DWORD_PTR ref = 0;
+  if (GetWindowSubclass(hwnd, MirrorWindowProc, kMirrorSubclassId, &ref))
+    return reinterpret_cast<MirrorWindowState*>(ref);
+  if (!create) return nullptr;
+  auto* state = new MirrorWindowState();
+  if (!SetWindowSubclass(hwnd, MirrorWindowProc, kMirrorSubclassId,
+                         reinterpret_cast<DWORD_PTR>(state))) {
+    delete state;
+    return nullptr;
+  }
+  return state;
+}
+
+void SetMirrorProgress(HWND hwnd, int status) {
+  ITaskbarList3* taskbar = nullptr;
+  if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_PPV_ARGS(&taskbar)))) {
+    if (SUCCEEDED(taskbar->HrInit())) {
+      TBPFLAG flag = status == 2 ? TBPF_NORMAL : status == 3 ? TBPF_ERROR :
+                     status == 1 ? TBPF_PAUSED : TBPF_NOPROGRESS;
+      taskbar->SetProgressState(hwnd, flag);
+      if (status > 0) taskbar->SetProgressValue(hwnd, 1, 1);
+    }
+    taskbar->Release();
+  }
+}
+
+void SetMirrorBrand(HWND hwnd, MirrorWindowState* state) {
+  IPropertyStore* store = nullptr;
+  if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) {
+    PROPVARIANT value{};
+    if (SUCCEEDED(InitPropVariantFromString(L"LaBella.SurfaceMirror.Current", &value))) {
+      store->SetValue(PKEY_AppUserModel_ID, value);
+      PropVariantClear(&value);
+    }
+    store->Commit();
+    store->Release();
+  }
+  wchar_t local[32768]{};
+  DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+  std::wstring path;
+  if (n > 0 && n < 32768)
+    path = std::wstring(local) + L"\\LaBella\\SurfaceMirror\\LaBella_Surface_Mirror.ico";
+  if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    wchar_t executable[32768]{};
+    DWORD len = GetModuleFileNameW(nullptr, executable, 32768);
+    if (!len || len >= 32768) return;
+    path.assign(executable, len);
+    auto slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return;
+    path = path.substr(0, slash + 1) + L"LaBella_Surface_Mirror.ico";
+  }
+  if (!state->smallIcon)
+    state->smallIcon = reinterpret_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE));
+  if (!state->largeIcon)
+    state->largeIcon = reinterpret_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE));
+  if (state->smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(state->smallIcon));
+  if (state->largeIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(state->largeIcon));
+}
+
+void RegisterMirrorChannel(flutter::FlutterViewController* controller) {
+  flutter::MethodChannel<> channel(controller->engine()->messenger(),
+      "org.rustdesk.rustdesk/native_mirror", &flutter::StandardMethodCodec::GetInstance());
+  channel.SetMethodCallHandler([controller](const flutter::MethodCall<>& call,
+      std::unique_ptr<flutter::MethodResult<>> result) {
+    HWND child = controller->view()->GetNativeWindow();
+    HWND hwnd = GetAncestor(child, GA_ROOT);
+    if (!hwnd || !IsWindow(hwnd)) { result->Success(false); return; }
+    const auto* args = call.arguments();
+    if (call.method_name() == "configureMirror") {
+      if (!args || !std::holds_alternative<std::string>(*args)) { result->Success(false); return; }
+      const auto& title = std::get<std::string>(*args);
+      if (title.empty()) { result->Success(false); return; }
+      auto* state = GetMirrorWindowState(hwnd, true);
+      if (!state) { result->Success(false); return; }
+      state->dedicated = true;
+      SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_MINIMIZEBOX));
+      HMENU menu = GetSystemMenu(hwnd, FALSE);
+      if (menu) EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_GRAYED);
+      DrawMenuBar(hwnd);
+      SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+      if (title == "LaBella Surface Mirror") SetMirrorBrand(hwnd, state);
+      result->Success(true);
+    } else if (call.method_name() == "mirrorStatus") {
+      auto* state = GetMirrorWindowState(hwnd, false);
+      if (!args || !std::holds_alternative<int32_t>(*args) || !state || !state->dedicated) {
+        result->Success(false); return;
+      }
+      SetMirrorProgress(hwnd, std::get<int32_t>(*args));
+      result->Success(true);
+    } else if (call.method_name() == "mirrorPanelTray") {
+      if (!args || !std::holds_alternative<int32_t>(*args)) { result->Success(false); return; }
+      const int owner = std::get<int32_t>(*args);
+      auto* state = GetMirrorWindowState(hwnd, owner > 0);
+      if (!state) { result->Success(false); return; }
+      if (owner <= 0) {
+        LeaveMirrorTray(hwnd, state, owner == 0);
+        state->owner = 0;
+        state->manuallyOpened = false;
+        result->Success(false);
+        return;
+      }
+      if (state->owner != owner) {
+        LeaveMirrorTray(hwnd, state, true);
+        state->owner = owner;
+        state->manuallyOpened = false;
+      }
+      if (state->manuallyOpened) { result->Success(false); return; }
+      if (!state->tray) {
+        auto data = MirrorTrayData(hwnd);
+        // Keep visible local awareness and a way to access every original control.
+        if (!data.hIcon || !Shell_NotifyIconW(NIM_ADD, &data)) {
+          result->Success(false);
+          return;
+        }
+        state->tray = true;
+      }
+      ShowWindow(hwnd, SW_HIDE);
+      result->Success(true);
+    } else {
+      result->NotImplemented();
+    }
+  });
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -103,6 +305,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterMirrorChannel(flutter_controller_.get());
 
   flutter::MethodChannel<> channel(
     flutter_controller_->engine()->messenger(),
@@ -153,6 +356,7 @@ bool FlutterWindow::OnCreate() {
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
+    RegisterMirrorChannel(flutter_view_controller);
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 

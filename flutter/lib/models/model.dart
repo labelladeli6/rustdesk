@@ -122,6 +122,31 @@ class FfiModel with ChangeNotifier {
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
+  DateTime? _mirrorRetryStart;
+  bool _mirrorHadVideo = false;
+  bool _mirrorTransportReady = false;
+  bool _mirrorEnabled = false;
+  int _mirrorStatus = 1;
+
+  void setMirrorStatus(String id, int status) {
+    if (!_mirrorEnabled && getNativeMirrorTitle(id).isEmpty) return;
+    _mirrorEnabled = true;
+    _mirrorStatus = status;
+    try {
+      ConnectionTypeState.find(id).mirrorStatus.value = status;
+      unawaited(nativeMirrorCall('mirrorStatus', status));
+    } catch (_) { /* window is already closing */ }
+  }
+
+  void mirrorVideoReceived(String id) {
+    if (!_mirrorEnabled || !_mirrorTransportReady || _mirrorStatus == 2) return;
+    _mirrorHadVideo = true;
+    _mirrorRetryStart = null;
+    _timer?.cancel();
+    _timer = null;
+    _reconnects = 1;
+    setMirrorStatus(id, 2);
+  }
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -253,6 +278,10 @@ class FfiModel with ChangeNotifier {
     _cancelPendingMonitorRestore();
     _secure = null;
     _direct = null;
+    _mirrorTransportReady = false;
+    _mirrorHadVideo = false;
+    _mirrorRetryStart = null;
+    _mirrorStatus = 1;
     _inputBlocked = false;
     _timer?.cancel();
     _timer = null;
@@ -346,6 +375,8 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
+        _mirrorEnabled = getNativeMirrorTitle(peerId).isNotEmpty;
+        _mirrorTransportReady = true;
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -894,6 +925,10 @@ class FfiModel with ChangeNotifier {
     final title = evt['title'];
     final text = evt['text'];
     final link = evt['link'];
+    if (title == 'Connection Error' || type == 'restarting' || type == 'restarting-show') {
+      _mirrorTransportReady = false;
+      setMirrorStatus(peerId, type == 'restarting' || type == 'restarting-show' ? 1 : 3);
+    }
 
     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
@@ -973,6 +1008,14 @@ class FfiModel with ChangeNotifier {
       var hasRetry = evt['hasRetry'] == 'true';
       if (!hasRetry) {
         hasRetry = shouldAutoRetryOnOffline(type, title, text);
+        // A reset by peer may be a deliberate local disconnect; never add retries
+        // for that, password failures, permission denial, or security warnings.
+        if (_mirrorEnabled && _mirrorHadVideo && type == 'error' &&
+            title == 'Connection Error' &&
+            (text == 'Timeout' || text == 'Remote desktop is offline')) {
+          _mirrorRetryStart ??= DateTime.now();
+          hasRetry = DateTime.now().difference(_mirrorRetryStart!).inSeconds < 60;
+        }
       }
       showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
     }
@@ -1098,7 +1141,7 @@ class FfiModel with ChangeNotifier {
       _timer = Timer(Duration(seconds: _reconnects), () {
         reconnect(dialogManager, sessionId, false);
       });
-      _reconnects *= 2;
+      _reconnects = _mirrorRetryStart != null ? min(_reconnects * 2, 8) : _reconnects * 2;
     } else {
       _reconnects = 1;
       _offlineReconnectStartTime = null;
@@ -1118,6 +1161,9 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    if (_mirrorEnabled && parent.target?.closed != false) return;
+    _mirrorTransportReady = false;
+    setMirrorStatus(parent.target?.id ?? '', 1);
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
@@ -4334,6 +4380,7 @@ class FFI {
   }
 
   Future<void> onEvent2UIRgba() async {
+    ffiModel.mirrorVideoReceived(id);
     if (ffiModel.waitForImageDialogShow.isTrue) {
       ffiModel.waitForImageDialogShow.value = false;
       ffiModel.waitForImageTimer?.cancel();

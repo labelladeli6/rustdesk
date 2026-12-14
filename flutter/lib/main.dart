@@ -291,6 +291,10 @@ void runConnectionManagerScreen() async {
   );
   final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
   gFFI.serverModel.hideCm = hide;
+  if (isWindows && !hide) {
+    gFFI.serverModel.mirrorTrayEnabled =
+        await bind.cmGetConfig(name: 'mirror_panel_tray_enabled') == 'true';
+  }
   if (hide) {
     await hideCmWindow(isStartup: true);
   } else {

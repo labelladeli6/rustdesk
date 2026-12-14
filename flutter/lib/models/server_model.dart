@@ -34,6 +34,41 @@ class ServerModel with ChangeNotifier {
   bool _clipboardOk = false;
   bool _showElevation = false;
   bool hideCm = false;
+  bool mirrorTrayEnabled = false;
+  bool _mirrorTrayActive = false;
+  bool _mirrorTraySyncing = false;
+
+  // Use the existing CM refresh, and only for explicitly opted-in hosts.
+  // Pending approvals, chat/voice calls and non-privacy sessions retain the panel.
+  bool _mirrorTrayEligible(Client c) =>
+      c.authorized && !c.disconnected && c.type_() == ClientType.remote &&
+      !c.inVoiceCall && !c.incomingVoiceCall &&
+      c.unreadChatMessageCount.value == 0;
+
+  Future<void> syncMirrorTray() async {
+    if (!isWindows || !mirrorTrayEnabled || desktopType != DesktopType.cm || _mirrorTraySyncing) return;
+    _mirrorTraySyncing = true;
+    try {
+      final active = _clients.where((c) => !c.disconnected).toList();
+      final eligible = active.length == 1 && _mirrorTrayEligible(active[0]);
+      final owner = eligible ? int.tryParse(await bind.cmGetConfig(name: 'mirror_privacy_owner')) : null;
+      final stillEligible = eligible && _clients.where((c) => !c.disconnected).length == 1 &&
+          _clients.contains(active[0]) && _mirrorTrayEligible(active[0]);
+      if (stillEligible && owner != null && owner == active[0].id) {
+        cmHiddenTimer?.cancel();
+        cmHiddenTimer = null;
+        _mirrorTrayActive = await nativeMirrorCall('mirrorPanelTray', owner);
+      } else {
+        _mirrorTrayActive = false;
+        await nativeMirrorCall('mirrorPanelTray', active.isEmpty ? -1 : 0);
+      }
+    } catch (_) {
+      _mirrorTrayActive = false;
+      await nativeMirrorCall('mirrorPanelTray', 0);
+    } finally {
+      _mirrorTraySyncing = false;
+    }
+  }
   int _connectStatus = 0; // Rendezvous Server status
   String _verificationMethod = "";
   String _temporaryPasswordLength = "";
@@ -159,6 +194,7 @@ class ServerModel with ChangeNotifier {
       }
 
       if (desktopType == DesktopType.cm) {
+        await syncMirrorTray();
         final res = await bind.cmCheckClientsLength(length: _clients.length);
         if (res != null) {
           debugPrint("clients not match!");
@@ -172,7 +208,7 @@ class ServerModel with ChangeNotifier {
             }
           } else {
             _zeroClientLengthCounter = 0;
-            if (!hideCm) showCmWindow();
+            if (!hideCm && !_mirrorTrayActive) showCmWindow();
           }
         }
       }
@@ -522,7 +558,7 @@ class ServerModel with ChangeNotifier {
     if (desktopType == DesktopType.cm) {
       if (_clients.isEmpty) {
         hideCmWindow();
-      } else if (!hideCm) {
+      } else if (!hideCm && !_mirrorTrayActive) {
         showCmWindow();
       }
     }
@@ -567,7 +603,11 @@ class ServerModel with ChangeNotifier {
         tabController.remove(index_disconnected);
       }
       if (desktopType == DesktopType.cm && !hideCm) {
-        showCmWindow();
+        if (!client.authorized && _mirrorTrayActive) {
+          _mirrorTrayActive = false;
+          unawaited(nativeMirrorCall('mirrorPanelTray', 0));
+        }
+        if (!_mirrorTrayActive) showCmWindow();
       }
       scrollToBottom();
       notifyListeners();
@@ -586,12 +626,12 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (!hideCm && !_mirrorTrayActive) windowOnTop(null);
     });
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+        if (!hideCm && !_mirrorTrayActive) windowManager.minimize();
         cmHiddenTimer = null;
       });
     }

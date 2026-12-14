@@ -1027,6 +1027,16 @@ async fn handle(data: Data, stream: &mut Connection) {
                     } else {
                         None
                     };
+                } else if name == "mirror_panel_tray_enabled" {
+                    #[cfg(windows)]
+                    {
+                        value = Some((Config::get_option("labella-mirror-tray") == "Y").to_string());
+                    }
+                } else if name == "mirror_privacy_owner" {
+                    #[cfg(windows)]
+                    {
+                        value = crate::privacy_mode::mirror_privacy_owner().map(|id| id.to_string());
+                    }
                 } else if name == "voice-call-input" {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {

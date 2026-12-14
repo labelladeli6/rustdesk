@@ -3086,6 +3086,18 @@ String getNativeMirrorTitle(String id) {
   return alias.toLowerCase().endsWith(' mirror') ? alias : '';
 }
 
+const nativeMirrorChannel = MethodChannel('org.rustdesk.rustdesk/native_mirror');
+
+Future<bool> nativeMirrorCall(String method, Object argument) async {
+  if (!isWindows) return false;
+  try {
+    return await nativeMirrorChannel.invokeMethod<bool>(method, argument) ?? false;
+  } catch (e) {
+    debugPrint('Native mirror operation failed: $method: $e');
+    return false;
+  }
+}
+
 String getWindowNameWithId(String id, {WindowType? overrideType}) {
   if ((overrideType ?? kWindowType) == WindowType.RemoteDesktop) {
     final title = getNativeMirrorTitle(id);

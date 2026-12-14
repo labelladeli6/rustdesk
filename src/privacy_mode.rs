@@ -532,6 +532,18 @@ pub fn get_privacy_mode_conn_id() -> Option<i32> {
         .map(|pm| pm.pre_conn_id())
 }
 
+#[cfg(windows)]
+pub(crate) fn mirror_privacy_owner() -> Option<i32> {
+    if hbb_common::config::Config::get_option("labella-mirror-tray") != "Y" {
+        return None;
+    }
+    let lock = PRIVACY_MODE.lock().unwrap();
+    let mode = lock.as_ref()?;
+    let id = mode.pre_conn_id();
+    (id > 0 && mode.get_impl_key() == PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY)
+        .then_some(id)
+}
+
 #[inline]
 pub fn is_in_privacy_mode() -> bool {
     PRIVACY_MODE

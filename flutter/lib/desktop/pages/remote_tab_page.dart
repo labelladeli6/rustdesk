@@ -132,6 +132,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         if (mounted) {
           WindowController.fromWindowId(windowId())
               .setTitle(getNativeMirrorTitle(peerId!));
+          unawaited(() async {
+            final ok = await nativeMirrorCall('configureMirror', getNativeMirrorTitle(peerId!));
+            if (ok && mounted) {
+              await nativeMirrorCall('mirrorStatus', ConnectionTypeState.find(peerId!).mirrorStatus.value);
+            }
+          }());
         }
       });
     }
@@ -164,11 +170,18 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         },
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
           final connectionType = ConnectionTypeState.find(key);
+          final status = connectionType.mirrorStatus.value;
+          final statusIndicator = Tooltip(
+            message: status == 2 ? 'Video connected' : status == 3 ? 'Connection interrupted' : 'Connecting',
+            child: Icon(Icons.circle, size: 10,
+              color: status == 2 ? Colors.green : status == 3 ? Colors.red : Colors.orange),
+          ).paddingOnly(right: 5);
           if (!connectionType.isValid()) {
             return Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 icon,
+                if (isDedicatedMirror) statusIndicator,
                 label,
               ],
             );
@@ -204,6 +217,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                     height: themeConf.iconSize,
                   ).paddingOnly(right: 5),
                 ),
+                if (isDedicatedMirror) statusIndicator,
                 label,
                 unreadMessageCountBuilder(UnreadChatCountState.find(key))
                     .marginOnly(left: 4),
