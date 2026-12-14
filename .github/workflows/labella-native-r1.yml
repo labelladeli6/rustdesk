@@ -70,15 +70,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $manifestUrl = 'https://storage.googleapis.com/flutter_infra_release/flutter/releases/releases_windows.json'
+          $manifestUrl = 'https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json'
           $manifest = Invoke-RestMethod -Uri $manifestUrl
           $release = @($manifest.releases | Where-Object { $_.version -eq $env:FLUTTER_VERSION -and $_.channel -eq 'stable' -and $_.archive -eq "stable/windows/flutter_windows_$($env:FLUTTER_VERSION)-stable.zip" })
           if ($release.Count -ne 1 -or $release[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Exact Flutter SDK or checksum unavailable' }
           $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
-          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/flutter/$($release[0].archive)" -OutFile $zip
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/$($release[0].archive)" -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $release[0].sha256) { throw 'Flutter SDK SHA-256 mismatch' }
           $root = "C:/hostedtoolcache/windows/flutter/stable-$($env:FLUTTER_VERSION)-x64"
-          $staging = Join-Path $env:RUNNER_TEMP 'flutter-sdk-extract'
+          $staging = Join-Path (Split-Path $root) 'flutter-sdk-extract'
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Expand-Archive -Path $zip -DestinationPath $staging
           if (!(Test-Path (Join-Path $staging 'flutter/bin/flutter.bat'))) { throw 'Flutter archive incomplete' }
