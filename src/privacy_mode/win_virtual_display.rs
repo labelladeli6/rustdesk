@@ -276,7 +276,15 @@ impl PrivacyModeImpl {
         }
     }
 
-    fn set_primary_display(&mut self) -> ResultType<String> {
+    fn set_primary_display(&mut self) -> ResultType<(String, bool)> {
+        // Only use the preferred portrait mode for a single physical portrait panel
+        // and a single Amyuni virtual display.
+        let prefer_portrait = virtual_display_manager::is_amyuni_idd()
+            && self.virtual_displays.len() == 1
+            && self.displays.len() == 1
+            && self.displays[0].primary
+            && self.displays[0].dm.dmPelsHeight > self.displays[0].dm.dmPelsWidth;
+        let mut portrait_staged = false;
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];
         let display_name = decode_display_name(&display.name)?;
@@ -308,6 +316,28 @@ impl PrivacyModeImpl {
             new_primary_dm.u1.s2_mut().dmPosition.x = 0;
             new_primary_dm.u1.s2_mut().dmPosition.y = 0;
             new_primary_dm.dmFields |= DM_POSITION;
+            if prefer_portrait {
+                use winapi::um::wingdi::{DMDO_90, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH};
+                use winapi::um::winuser::CDS_TEST;
+                let mut portrait_dm = new_primary_dm.clone();
+                portrait_dm.u1.s2_mut().dmDisplayOrientation = DMDO_90;
+                portrait_dm.dmPelsWidth = 1200;
+                portrait_dm.dmPelsHeight = 1920;
+                portrait_dm.dmFields |= DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
+                let test_rc = ChangeDisplaySettingsExW(
+                    display.name.as_ptr(),
+                    &mut portrait_dm,
+                    NULL as _,
+                    CDS_TEST,
+                    NULL,
+                );
+                if test_rc == DISP_CHANGE_SUCCESSFUL {
+                    new_primary_dm = portrait_dm;
+                    portrait_staged = true;
+                } else {
+                    log::warn!("Portrait mode rejected by virtual display: {}", test_rc);
+                }
+            }
             let rc = ChangeDisplaySettingsExW(
                 display.name.as_ptr(),
                 &mut new_primary_dm,
@@ -389,7 +419,7 @@ impl PrivacyModeImpl {
             }
         }
 
-        Ok(display_name)
+        Ok((display_name, portrait_staged))
     }
 
     // NOTE: We can't detect if the other virtual displays are physical displays or not.
@@ -595,15 +625,13 @@ impl PrivacyMode for PrivacyModeImpl {
         }
 
         let reg_connectivity_1 = reg_display_settings::read_reg_connectivity()?;
-        let primary_display_name = guard.set_primary_display()?;
+        let (primary_display_name, portrait_staged) = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        // Explicitly set the resolution(virtual display) to 1920x1080.
-        allow_err!(crate::platform::change_resolution(
-            &primary_display_name,
-            1920,
-            1080
-        ));
+        if !portrait_staged {
+            // Preserve upstream behavior when portrait is not applicable or supported.
+            allow_err!(crate::platform::change_resolution(&primary_display_name, 1920, 1080));
+        }
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
         let registry =
@@ -624,6 +652,17 @@ impl PrivacyMode for PrivacyModeImpl {
         };
 
         check_current_displays()?;
+        if portrait_staged {
+            let mut actual: DEVMODEW = unsafe { std::mem::zeroed() };
+            actual.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+            let device = guard.virtual_displays[0].name;
+            let ok = unsafe {
+                EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut actual)
+            };
+            if ok == FALSE || actual.dmPelsWidth != 1200 || actual.dmPelsHeight != 1920 {
+                log::warn!("Virtual portrait did not commit; retaining privacy recovery checks");
+            }
+        }
 
         // OpenInputDesktop and block the others' input ?
         guard.conn_id = conn_id;

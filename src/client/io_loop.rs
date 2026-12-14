@@ -2758,6 +2758,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnSucceeded => {
+                // Windows Flutter already exposes the privacy state in its UI.
+                // Preserve failure, exit and host notifications.
+                #[cfg(not(all(target_os = "windows", feature = "flutter")))]
                 self.handler
                     .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
                 self.update_privacy_mode(impl_key, true);
