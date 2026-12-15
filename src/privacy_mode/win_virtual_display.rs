@@ -285,6 +285,12 @@ impl PrivacyModeImpl {
             && self.displays[0].primary
             && (Config::get_option("labella-mirror-portrait") == "1200x1920"
                 || self.displays[0].dm.dmPelsHeight > self.displays[0].dm.dmPelsWidth);
+        if Config::get_option("labella-mirror-portrait") == "1200x1920" {
+            log::info!(
+                "Mirror portrait transaction: physical={}, virtual={}, eligible={}",
+                self.displays.len(), self.virtual_displays.len(), prefer_portrait
+            );
+        }
         let mut portrait_staged = false;
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];
@@ -662,6 +668,8 @@ impl PrivacyMode for PrivacyModeImpl {
             };
             if ok == FALSE || actual.dmPelsWidth != 1200 || actual.dmPelsHeight != 1920 {
                 log::warn!("Virtual portrait did not commit; retaining privacy recovery checks");
+            } else {
+                log::info!("Mirror portrait transaction committed 1200x1920");
             }
         }
 

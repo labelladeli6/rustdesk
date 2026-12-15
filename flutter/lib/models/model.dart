@@ -1486,7 +1486,11 @@ class FfiModel with ChangeNotifier {
       // Switching earlier can offset the view if the monitor sizes differ.
       // New monitor windows keep their selection in currentDisplay.
       final last = lastUserDisplay ?? _pi.currentDisplay;
-      pendingMonitorRestore = (!isCache &&
+      // Display indices can change when Windows rebuilds its privacy topology.
+      // Dedicated mirrors accept the host's initial selection rather than
+      // automatically applying an old index from another topology.
+      pendingMonitorRestore = (getNativeMirrorTitle(peerId).isEmpty &&
+              !isCache &&
               last != currentDisplay &&
               bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
                       sessionId: sessionId) !=
@@ -1815,6 +1819,9 @@ class FfiModel with ChangeNotifier {
 
   handleFollowCurrentDisplay(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
+    // In a dedicated mirror, a manual selection is authoritative. Ignore
+    // cursor-follow requests, not explicit user switches or display removal.
+    if (getNativeMirrorTitle(peerId).isNotEmpty) return;
     if (evt['display_idx'] != null) {
       if (pi.currentDisplay == kAllDisplayValue) {
         return;

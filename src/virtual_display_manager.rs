@@ -583,6 +583,7 @@ pub mod amyuni_idd {
         add: bool,
         is_driver_async_installed: bool,
         wait_timeout: Option<Duration>,
+        reset_default_resolution: bool,
     ) -> ResultType<()> {
         let timeout = Duration::from_secs(3);
         let now = Instant::now();
@@ -607,11 +608,14 @@ pub mod amyuni_idd {
                 }
             }
         }
-        // Workaround for the issue that we can't set the default the resolution.
-        if let Ok(old_connectivity_old) = reg_connectivity_old {
-            std::thread::spawn(move || {
-                try_reset_resolution_on_first_plug_in(old_connectivity_old.len(), 1920, 1080);
-            });
+        // The privacy transaction owns the mode in the configured portrait path.
+        // Do not start an independent landscape writer that can race its commit.
+        if reset_default_resolution {
+            if let Ok(old_connectivity_old) = reg_connectivity_old {
+                std::thread::spawn(move || {
+                    try_reset_resolution_on_first_plug_in(old_connectivity_old.len(), 1920, 1080);
+                });
+            }
         }
 
         Ok(())
@@ -653,7 +657,7 @@ pub mod amyuni_idd {
             bail!("Failed to install driver.");
         }
 
-        plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)))
+        plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)), true)
     }
 
     pub fn plug_in_monitor() -> ResultType<()> {
@@ -667,7 +671,7 @@ pub mod amyuni_idd {
             bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
         }
 
-        plug_in_monitor_(true, is_async, None)
+        plug_in_monitor_(true, is_async, None, true)
     }
 
     fn privacy_initialization_capturer(reason: &str) -> ResultType<scrap::Capturer> {
@@ -842,7 +846,10 @@ pub mod amyuni_idd {
         if get_monitor_count() == VIRTUAL_DISPLAY_MAX_COUNT {
             bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
         }
-        plug_in_monitor_(true, is_async, Some(PRIVACY_MONITOR_TIMEOUT))?;
+        let portrait = hbb_common::config::Config::get_option("labella-mirror-portrait")
+            == "1200x1920";
+        log::info!("Mirror privacy preparation: portrait preference={}", portrait);
+        plug_in_monitor_(true, is_async, Some(PRIVACY_MONITOR_TIMEOUT), !portrait)?;
         // Complete observation even if cancelled, so a retry can reuse the result.
         if let Err(error) = finish_privacy_initialization() {
             let cleanup = cleanup_prepared_monitor();

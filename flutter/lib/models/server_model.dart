@@ -37,6 +37,7 @@ class ServerModel with ChangeNotifier {
   bool mirrorTrayEnabled = false;
   bool _mirrorTrayActive = false;
   bool _mirrorTraySyncing = false;
+  int? _mirrorPanelPlacementOwner;
 
   // Use the existing CM refresh, and only for explicitly opted-in hosts.
   // Pending approvals, chat/voice calls and non-privacy sessions retain the panel.
@@ -61,6 +62,16 @@ class ServerModel with ChangeNotifier {
       } else {
         _mirrorTrayActive = false;
         await nativeMirrorCall('mirrorPanelTray', active.isEmpty ? -1 : 0);
+      }
+      // If tray mode cannot be established, keep the normal controls visible
+      // and move them to an existing secondary work area where possible.
+      if (stillEligible && !_mirrorTrayActive &&
+          _mirrorPanelPlacementOwner != active[0].id) {
+        _mirrorPanelPlacementOwner = active[0].id;
+        final moved = await nativeMirrorCall('mirrorPanelSecondaryDisplay', 0);
+        debugPrint('Mirror connection panel: secondary display placement=$moved');
+      } else if (!stillEligible) {
+        _mirrorPanelPlacementOwner = null;
       }
     } catch (_) {
       _mirrorTrayActive = false;

@@ -216,6 +216,50 @@ void SetMirrorBrand(HWND hwnd, MirrorWindowState* state) {
   if (state->largeIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(state->largeIcon));
 }
 
+// Relocate only to a real, active secondary monitor. Never create an
+// off-screen destination or suppress the panel if no other monitor exists.
+struct SecondaryMonitorSearch {
+  HMONITOR primary = nullptr;
+  HMONITOR secondary = nullptr;
+};
+
+BOOL CALLBACK FindSecondaryMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+  auto* search = reinterpret_cast<SecondaryMonitorSearch*>(data);
+  if (monitor != search->primary) {
+    search->secondary = monitor;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+bool PlacePanelOnSecondaryDisplay(HWND hwnd) {
+  SecondaryMonitorSearch search;
+  POINT origin{};
+  search.primary = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+  EnumDisplayMonitors(nullptr, nullptr, FindSecondaryMonitor,
+                      reinterpret_cast<LPARAM>(&search));
+  if (!search.secondary) {
+    // Retain the existing panel on a one-display system; do not force it
+    // above the user's working application.
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return false;
+  }
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  RECT rect{};
+  if (!GetMonitorInfoW(search.secondary, &info) || !GetWindowRect(hwnd, &rect))
+    return false;
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  const auto& work = info.rcWork;
+  if (width <= 0 || height <= 0 || width > work.right - work.left ||
+      height > work.bottom - work.top)
+    return false;
+  return SetWindowPos(hwnd, HWND_NOTOPMOST, work.right - width, work.top,
+                      0, 0, SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
+}
+
 void RegisterMirrorChannel(flutter::FlutterViewController* controller) {
   flutter::MethodChannel<> channel(controller->engine()->messenger(),
       "org.rustdesk.rustdesk/native_mirror", &flutter::StandardMethodCodec::GetInstance());
@@ -247,6 +291,8 @@ void RegisterMirrorChannel(flutter::FlutterViewController* controller) {
       }
       SetMirrorProgress(hwnd, std::get<int32_t>(*args));
       result->Success(true);
+    } else if (call.method_name() == "mirrorPanelSecondaryDisplay") {
+      result->Success(PlacePanelOnSecondaryDisplay(hwnd));
     } else if (call.method_name() == "mirrorPanelTray") {
       if (!args || !std::holds_alternative<int32_t>(*args)) { result->Success(false); return; }
       const int owner = std::get<int32_t>(*args);
