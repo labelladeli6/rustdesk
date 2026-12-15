@@ -15,6 +15,12 @@ pub fn is_amyuni_idd() -> bool {
     IDD_IMPL == IDD_IMPL_AMYUNI
 }
 
+// The locally configured portrait mirror uses a single Amyuni output.
+pub(crate) fn single_portrait_display_requested() -> bool {
+    is_amyuni_idd()
+        && hbb_common::config::Config::get_option("labella-mirror-portrait") == "1200x1920"
+}
+
 pub fn get_cur_device_string() -> &'static str {
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => RUSTDESK_IDD_DEVICE_STRING,
@@ -577,6 +583,13 @@ pub mod amyuni_idd {
         Ok(())
     }
 
+    fn check_single_display_add(active: usize, tracked: usize) -> ResultType<()> {
+        if active != 0 || tracked != 0 {
+            bail!("Single portrait mirror: a virtual display already exists or is initializing. Reuse it; do not add another.");
+        }
+        Ok(())
+    }
+
     // `std::thread::sleep()` with a timeout is acceptable here.
     // Because user can wait for a while to plug in a monitor.
     fn plug_in_monitor_(
@@ -585,6 +598,27 @@ pub mod amyuni_idd {
         wait_timeout: Option<Duration>,
         reset_default_resolution: bool,
     ) -> ResultType<()> {
+        static PORTRAIT_ADD_LOCK: Mutex<()> = Mutex::new(());
+        let single = super::single_portrait_display_requested();
+        // Serialize native additions in this process. Also check the actual
+        // active count, which can include displays made by another process.
+        let _single_guard = if single {
+            let lock = PORTRAIT_ADD_LOCK.lock().map_err(|_| {
+                hbb_common::anyhow::anyhow!("Single portrait display initialization lock unavailable")
+            })?;
+            check_single_display_add(
+                get_monitor_count(),
+                VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst),
+            )?;
+            Some(lock)
+        } else {
+            None
+        };
+        let wait_timeout = if single && wait_timeout.is_none() {
+            Some(PRIVACY_MONITOR_TIMEOUT)
+        } else {
+            wait_timeout
+        };
         let timeout = Duration::from_secs(3);
         let now = Instant::now();
         let reg_connectivity_old = reg_display_settings::read_reg_connectivity();
@@ -610,7 +644,7 @@ pub mod amyuni_idd {
         }
         // The privacy transaction owns the mode in the configured portrait path.
         // Do not start an independent landscape writer that can race its commit.
-        if reset_default_resolution {
+        if reset_default_resolution && !single {
             if let Ok(old_connectivity_old) = reg_connectivity_old {
                 std::thread::spawn(move || {
                     try_reset_resolution_on_first_plug_in(old_connectivity_old.len(), 1920, 1080);
@@ -832,8 +866,15 @@ pub mod amyuni_idd {
         if cancelled() {
             bail!("Privacy mode preparation cancelled.");
         }
-        if get_monitor_count() > 0 {
+        let active_count = get_monitor_count();
+        if super::single_portrait_display_requested() && active_count > 1 {
+            bail!("Single portrait mirror: more than one active virtual display exists. With privacy off, remove the extra virtual displays and retry.");
+        }
+        if active_count > 0 {
             finish_privacy_initialization()?;
+            if super::single_portrait_display_requested() && get_monitor_count() != 1 {
+                bail!("Single portrait mirror: virtual display count changed during preparation.");
+            }
             return Ok(None);
         }
         if windows::get_device_names(None).is_empty() {
@@ -865,6 +906,11 @@ pub mod amyuni_idd {
         if cancelled() {
             cleanup_prepared_monitor()?;
             bail!("Privacy mode preparation cancelled.");
+        }
+        if super::single_portrait_display_requested() && get_monitor_count() > 1 {
+            // The driver cannot identify which output to unplug by index.
+            // Do not guess or remove someone else's display.
+            bail!("Single portrait mirror: multiple virtual displays appeared during preparation.");
         }
         if get_monitor_count() == 0 {
             if let Err(error) = cleanup_prepared_monitor() {
@@ -983,6 +1029,14 @@ pub mod amyuni_idd {
     mod tests {
         use super::*;
         use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        #[test]
+        fn dedicated_portrait_allows_only_one_virtual_display_creation() {
+            assert!(check_single_display_add(0, 0).is_ok());
+            assert!(check_single_display_add(1, 0).is_err());
+            assert!(check_single_display_add(0, 1).is_err());
+            assert!(check_single_display_add(2, 2).is_err());
+        }
 
         #[test]
         fn restart_unplugs_only_the_recorded_amyuni_display() {

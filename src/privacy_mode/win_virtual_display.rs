@@ -614,6 +614,13 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
         self.set_displays();
+        // Reject surplus outputs before modifying the desktop topology.
+        // The configured mirror does not need a second virtual display.
+        if virtual_display_manager::single_portrait_display_requested()
+            && self.virtual_displays.len() > 1
+        {
+            bail!("Single portrait mirror: remove additional virtual displays with privacy mode off.");
+        }
         if self.displays.is_empty() {
             log::debug!("{}", NO_PHYSICAL_DISPLAYS);
             bail!(NO_PHYSICAL_DISPLAYS);
@@ -635,9 +642,11 @@ impl PrivacyMode for PrivacyModeImpl {
         let (primary_display_name, portrait_staged) = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        if !portrait_staged {
-            // Preserve upstream behavior when portrait is not applicable or supported.
+        if !portrait_staged && !virtual_display_manager::single_portrait_display_requested() {
+            // Preserve upstream behavior for the standard configuration.
             allow_err!(crate::platform::change_resolution(&primary_display_name, 1920, 1080));
+        } else if !portrait_staged {
+            log::warn!("Mirror portrait mode was not staged; retaining the current virtual display mode instead of forcing landscape");
         }
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
