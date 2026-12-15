@@ -1,12 +1,12 @@
-name: LaBella Native R5 - unsigned Windows x64
+name: LaBella Native R6 - unsigned Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [labella-native-r5]
+    branches: [labella-native-r6]
 permissions:
   contents: read
 concurrency:
-  group: labella-native-r5-windows
+  group: labella-native-r6-windows
   cancel-in-progress: false
 env:
   SCITER_RUST_VERSION: "1.75"

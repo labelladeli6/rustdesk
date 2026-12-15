@@ -37,7 +37,7 @@ class ServerModel with ChangeNotifier {
   bool mirrorTrayEnabled = false;
   bool _mirrorTrayActive = false;
   bool _mirrorTraySyncing = false;
-  int? _mirrorPanelPlacementOwner;
+  // A local opt-in replaces the floating panel with its native tray controls.
 
   // Use the existing CM refresh, and only for explicitly opted-in hosts.
   // Pending approvals, chat/voice calls and non-privacy sessions retain the panel.
@@ -47,31 +47,22 @@ class ServerModel with ChangeNotifier {
       c.unreadChatMessageCount.value == 0;
 
   Future<void> syncMirrorTray() async {
-    if (!isWindows || !mirrorTrayEnabled || desktopType != DesktopType.cm || _mirrorTraySyncing) return;
+    if (!isWindows || desktopType != DesktopType.cm || _mirrorTraySyncing) return;
     _mirrorTraySyncing = true;
     try {
+      // Reuse the CM's existing refresh; no additional timer. Fail visible if
+      // the local setting cannot be read or a connection needs attention.
+      mirrorTrayEnabled = await bind.cmGetConfig(name: 'mirror_panel_tray_enabled') == 'true';
       final active = _clients.where((c) => !c.disconnected).toList();
-      final eligible = active.length == 1 && _mirrorTrayEligible(active[0]);
-      final owner = eligible ? int.tryParse(await bind.cmGetConfig(name: 'mirror_privacy_owner')) : null;
-      final stillEligible = eligible && _clients.where((c) => !c.disconnected).length == 1 &&
-          _clients.contains(active[0]) && _mirrorTrayEligible(active[0]);
-      if (stillEligible && owner != null && owner == active[0].id) {
+      final eligible = mirrorTrayEnabled && active.length == 1 &&
+          _mirrorTrayEligible(active[0]);
+      if (eligible) {
         cmHiddenTimer?.cancel();
         cmHiddenTimer = null;
-        _mirrorTrayActive = await nativeMirrorCall('mirrorPanelTray', owner);
+        _mirrorTrayActive = await nativeMirrorCall('mirrorPanelTray', active[0].id);
       } else {
         _mirrorTrayActive = false;
         await nativeMirrorCall('mirrorPanelTray', active.isEmpty ? -1 : 0);
-      }
-      // If tray mode cannot be established, keep the normal controls visible
-      // and move them to an existing secondary work area where possible.
-      if (stillEligible && !_mirrorTrayActive &&
-          _mirrorPanelPlacementOwner != active[0].id) {
-        _mirrorPanelPlacementOwner = active[0].id;
-        final moved = await nativeMirrorCall('mirrorPanelSecondaryDisplay', 0);
-        debugPrint('Mirror connection panel: secondary display placement=$moved');
-      } else if (!stillEligible) {
-        _mirrorPanelPlacementOwner = null;
       }
     } catch (_) {
       _mirrorTrayActive = false;

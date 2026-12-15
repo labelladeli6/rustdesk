@@ -1452,8 +1452,17 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             if (usePassword && !isChangePermanentPasswordDisabled())
               _SubButton('Set permanent password', setPasswordDialog,
                   permEnabled && !locked),
-            // if (usePassword)
-            //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
+            if (isWindows)
+              Tooltip(
+                message: 'Move the connection panel to the system tray after authorization. Click the tray icon to reopen permissions and disconnect.',
+                child: _OptionCheckBox(
+                  context,
+                  'Hide connection management window (system tray)',
+                  'labella-mirror-tray',
+                  enabled: !locked,
+                  optGetter: () => bind.mainGetOptionSync(key: 'labella-mirror-tray') == 'Y',
+                ).marginOnly(left: _kContentHSubMargin - 6),
+              ),
             if (usePassword) radios[2],
           ]);
         })));
